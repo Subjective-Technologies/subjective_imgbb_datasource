@@ -1,35 +1,88 @@
 import os
 import base64
 import requests
-from typing import Dict, Any
-from subjective_abstract_data_source_package import SubjectiveOnDemandDataSource
+from typing import Any, Dict, Optional
+from subjective_abstract_data_source_package import SubjectiveDataSource
 from brainboost_data_source_logger_package.BBLogger import BBLogger
 
 IMGBB_UPLOAD_URL = "https://api.imgbb.com/1/upload"
 
 
-class SubjectiveImgbbDataSource(SubjectiveOnDemandDataSource):
+class SubjectiveImgbbDataSource(SubjectiveDataSource):
     """
-    On-demand data source that uploads images to imgbb.
+    Datasource that uploads images to imgbb.
 
-    Set up the connection with your imgbb API key, then send messages with the
-    image path. Each message receives the uploaded image URL as the response.
-
-    Message format (via Redis ondemand_chat_request_{pid}):
-    - String: "C:/path/to/image.png"  (path used directly)
-    - Dict: {"image_path": "C:/path/to/image.png"} or {"image_file": "..."}
-
-    Response: {"url": "https://i.ibb.co/...", "display_url": "...", ...}
+    Configure the connection with your imgbb API key, then send requests with
+    an image path. Each request returns the uploaded image URLs and metadata.
     """
 
-    def _process_message(self, message: Any) -> Dict[str, Any]:
-        """
-        Process a message containing an image path: upload to imgbb and return the URL.
-        """
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        conn = getattr(self, "_connection", {}) or {}
+        params = self.params if isinstance(self.params, dict) else {}
+        self.api_key = conn.get("api_key") or params.get("api_key")
+
+    @classmethod
+    def connection_schema(cls):
+        return {
+            "api_key": {
+                "type": "password",
+                "label": "ImgBB API Key",
+                "description": "API key from https://api.imgbb.com.",
+                "required": True,
+            },
+        }
+
+    @classmethod
+    def request_schema(cls):
+        return {
+            "path": {
+                "type": "file_path",
+                "label": "Image Path",
+                "description": "Local image file to upload.",
+                "required": True,
+            },
+        }
+
+    @classmethod
+    def output_schema(cls):
+        return {
+            "url": {"type": "url", "label": "URL"},
+            "display_url": {"type": "url", "label": "Display URL"},
+            "url_viewer": {"type": "url", "label": "Viewer URL"},
+            "delete_url": {"type": "url", "label": "Delete URL"},
+            "id": {"type": "text", "label": "Image ID"},
+            "title": {"type": "text", "label": "Title"},
+            "size": {"type": "number", "label": "Size"},
+            "source_path": {"type": "file_path", "label": "Source Path"},
+            "error": {"type": "text", "label": "Error"},
+        }
+
+    @classmethod
+    def icon(cls) -> str:
+        icon_path = os.path.join(os.path.dirname(__file__), "icon.svg")
+        try:
+            with open(icon_path, "r", encoding="utf-8") as f:
+                return f.read()
+        except Exception as e:
+            BBLogger.log(f"Error reading icon file: {e}")
+            return ""
+
+    def supports_chat(self) -> bool:
+        return True
+
+    def handle_message(self, message, files=None):
+        if files:
+            BBLogger.log("[SubjectiveImgbbDataSource] Attached files are ignored; expecting a local image path.")
+        return self._handle_upload_request(message)
+
+    def run(self, request):
+        return self.handle_message(request)
+
+    def _handle_upload_request(self, message: Any) -> Dict[str, Any]:
         image_path = self._extract_image_path(message)
-        api_key = self.params.get("api_key")
 
-        if not api_key:
+        if not self.api_key:
             return {"error": "imgbb API key is required. Get one at https://api.imgbb.com"}
 
         if not image_path or not str(image_path).strip():
@@ -44,7 +97,7 @@ class SubjectiveImgbbDataSource(SubjectiveOnDemandDataSource):
                 image_data = base64.b64encode(f.read()).decode("utf-8")
 
             payload = {
-                "key": api_key,
+                "key": self.api_key,
                 "image": image_data,
                 "name": os.path.basename(path),
             }
@@ -74,31 +127,13 @@ class SubjectiveImgbbDataSource(SubjectiveOnDemandDataSource):
             BBLogger.log(f"[SubjectiveImgbbDataSource] Request error: {e}")
             return {"error": f"Failed to upload to imgbb: {e}"}
 
-    def _extract_image_path(self, message: Any) -> str | None:
+    def _extract_image_path(self, message: Any) -> Optional[str]:
         """Extract image path from message (string or dict)."""
         if isinstance(message, str):
             return message.strip() or None
         if isinstance(message, dict):
-            for key in ("image_path", "image_file", "file_path", "path"):
+            for key in ("image_path", "image_file", "file_path", "path", "message", "content", "text"):
                 val = message.get(key)
                 if val and str(val).strip():
                     return str(val).strip()
         return None
-
-    def get_icon(self) -> str:
-        icon_path = os.path.join(os.path.dirname(__file__), "icon.svg")
-        try:
-            with open(icon_path, "r", encoding="utf-8") as f:
-                return f.read()
-        except Exception as e:
-            BBLogger.log(f"Error reading icon file: {e}")
-            return ""
-
-    def get_connection_data(self) -> dict:
-        return {
-            "connection_type": "Custom",
-            "fields": [
-                "connection_name",
-                "api_key",  # imgbb API key - triggers password field (contains "key")
-            ],
-        }
